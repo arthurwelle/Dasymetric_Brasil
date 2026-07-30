@@ -1,0 +1,36 @@
+Package: dasybr
+Title: Dados Dasimetricos de Edificacoes para Municipios Brasileiros
+Version: 0.1.0
+Authors@R:
+    person("Arthur", "Welle", email = "arthurwelle@gmail.com", role = c("aut", "cre"))
+Description: Baixa geometrias de edificacoes residenciais brasileiras com
+    numeradores pre-calculados que permitem redistribuir variaveis do Censo
+    2022 do setor censitario para a edificacao. As edificacoes vem do Overture
+    Maps e a contagem de domicilios do CNEFE 2022 do IBGE. Retorna objetos da
+    classe 'sf' prontos para uso.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.2
+Depends:
+    R (>= 4.1.0)
+Imports:
+    arrow (>= 14.0.0),
+    sf (>= 1.0.0),
+    data.table,
+    httr2,
+    tools,
+    utils,
+    stats
+Suggests:
+    censobr,
+    openssl,
+    geobr,
+    ggplot2,
+    knitr,
+    rmarkdown,
+    testthat (>= 3.0.0)
+VignetteBuilder: knitr
+Config/testthat/edition: 3
+URL: https://github.com/arthurwelle/dasybr
+BugReports: https://github.com/arthurwelle/dasybr/issues

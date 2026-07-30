@@ -1,0 +1,25 @@
+﻿municipio;etapa;segundos;pct
+Altamira;escreve_parquet;5,1;38,3
+Altamira;setor_do_ponto;2,7;20,3
+Altamira;setor_do_predio;2,1;15,8
+Altamira;match_near;2;15
+Altamira;monta_final;0,8;6
+Altamira;match_pip;0,3;2,3
+Altamira;read_overture;0,2;1,5
+Altamira;agrega_por_predio;0,1;0,8
+Holambra;setor_do_predio;0,3;30
+Holambra;escreve_parquet;0,3;30
+Holambra;setor_do_ponto;0,2;20
+Holambra;match_near;0,1;10
+Holambra;monta_final;0,1;10
+Holambra;read_overture;0;0
+Holambra;match_pip;0;0
+Holambra;agrega_por_predio;0;0
+Sao Paulo;match_near;224,8;52,5
+Sao Paulo;escreve_parquet;98,3;22,9
+Sao Paulo;setor_do_ponto;32,4;7,6
+Sao Paulo;setor_do_predio;30;7
+Sao Paulo;monta_final;29,3;6,8
+Sao Paulo;match_pip;8,7;2
+Sao Paulo;agrega_por_predio;3,1;0,7
+Sao Paulo;read_overture;1,9;0,4

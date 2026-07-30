@@ -1,0 +1,4 @@
+﻿code_muni;municipio;uf;papel;n_setores;predios_bbox;predios_muni;predios_retidos;linhas;cnefe_enderecos;cnefe_dom;match_pip;match_near;orfaos;orfaos_dom;taxa_orfaos_dom;dom_oficial;dom_alocado;cobertura;setores_exatos;setores_5pct;setores_divergentes;setores_graves;pct_setor_do_cnefe;mb;segundos
+3519055;Holambra;SP;cidade pequena horizontal;32;18600;12945;3709;3736;7396;5964;656;6597;143;87;1,46;5964;5877;98,54;15;10;7;0;94,1;0,24;27,9
+3550308;Sao Paulo;SP;metropole vertical densa;27301;4882739;3155089;1299657;1523786;5689391;4992162;1226024;4452299;11068;9819;0,2;4992162;4982320;99,8;23125;1735;2096;32;97;105,21;491,1
+1500602;Altamira;PA;municipio rural extenso;395;282092;80629;32183;32774;68919;54165;9293;54566;5060;3375;6,23;54165;50790;93,77;148;81;103;35;79,6;1,77;29,7

@@ -1,0 +1,214 @@
+---
+title: "Redistribuindo variaveis do Censo para edificacoes"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Redistribuindo variaveis do Censo para edificacoes}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>",
+                      eval = FALSE, purl = FALSE)
+```
+
+## O problema
+
+Variaveis do Censo sao publicadas por setor censitario. Setor e uma unidade
+grande e de forma arbitraria: um setor rural pode ter dezenas de km² com meia
+duzia de casas agrupadas num canto. Mapear populacao por setor pinta o setor
+inteiro de forma uniforme, sugerindo gente onde nao ha ninguem.
+
+Redistribuicao dasimetrica resolve isso usando uma variavel auxiliar que
+sabemos onde esta — aqui, as edificacoes e a contagem de domicilios do CNEFE.
+
+## Fluxo completo
+
+```{r}
+library(dasybr)
+library(sf)
+
+# 1. edificacoes com os pesos
+hol <- get_dasymetric_muni("3519055")
+hol
+```
+
+Cada linha e uma **celula (edificacao x setor)**, com `peso_dom` somando
+exatamente 1 dentro de cada `setor_id`.
+
+```{r}
+# 2. a variavel censitaria que se quer redistribuir
+pop <- censobr::read_tracts(year = 2022, dataset = "Basico",
+                            as_data_frame = TRUE)
+pop <- data.frame(setor_id = as.character(pop$code_tract),
+                  pop_setor = as.numeric(pop$V0001))   # V0001 = populacao
+
+# 3. redistribuir: join, multiplicacao e agregacao numa chamada
+mapa <- dasy_allocate(hol, pop, "pop_setor")
+
+# a soma se conserva
+sum(mapa$pop_setor, na.rm = TRUE)
+sum(pop$pop_setor[pop$setor_id %in% hol$setor_id])
+```
+
+```{r}
+# 4. mapa
+library(ggplot2)
+ggplot(mapa) +
+  geom_sf(aes(fill = pop_setor), colour = NA) +
+  scale_fill_viridis_c(option = "magma", trans = "sqrt") +
+  labs(title = "Populacao por edificacao, Holambra-SP",
+       fill = "moradores") +
+  theme_void()
+```
+
+## Por que `dasy_allocate()` e nao um `merge` manual
+
+Porque uma edificacao pode pertencer a mais de um setor.
+
+Em predio vertical o IBGE reparte a torre em varios setores, por bloco ou andar,
+e todas as unidades compartilham uma unica coordenada no CNEFE. Um condominio de
+857 domicilios em Sao Paulo aparece como quatro linhas de mesma geometria:
+
+```
+setor 355030816000269   216 domicilios   528 pessoas
+setor 355030816000270   216 domicilios   518 pessoas
+setor 355030816000271   208 domicilios   537 pessoas
+setor 355030816000272   217 domicilios   536 pessoas
+                        857 domicilios  2119 pessoas
+```
+
+Em cada linha o predio detem 100% dos domicilios daquele setor, entao
+`peso_dom = 1.0` nas quatro. Duas armadilhas seguem daí:
+
+- **somar o peso nao significa nada.** `sum(peso_dom)` da 4.0. Peso so existe
+  relativo a um setor.
+- **plotar sem agregar mostra so uma das linhas.** Seriam quatro poligonos
+  identicos empilhados; o mapa exibiria 536 moradores onde vivem 2119.
+
+`dasy_allocate()` multiplica antes de agregar, que e a ordem correta, e devolve
+uma linha por edificacao com os 2119.
+
+Se preferir fazer a mao, a ordem importa:
+
+```{r}
+x <- merge(hol, pop, by = "setor_id")
+x$pop_edif <- x$pop_setor * x$peso_dom          # multiplica primeiro
+tot <- aggregate(pop_edif ~ id, st_drop_geometry(x), sum)   # agrega depois
+```
+
+Para perguntas sobre a edificacao em si, e nao redistribuicao, use
+`by = "edificacao"`, que ja soma `n_dom` e traz `n_setores`:
+
+```{r}
+predios <- get_dasymetric_muni("3550308", by = "edificacao")
+sum(predios$n_setores > 1)     # quantas edificacoes foram repartidas
+```
+
+## Escolhendo o peso
+
+O pacote entrega duas colunas, e elas nao sao intercambiaveis.
+
+```{r}
+x <- get_dasymetric_muni("3550308", weight = "both")
+```
+
+**`peso_dom`** e proporcional a contagem de domicilios do CNEFE dentro da
+edificacao. E o **peso primario**: mede diretamente o universo censitario.
+Use este para populacao, domicilios, renda domiciliar — qualquer coisa que se
+distribua por domicilio.
+
+**`peso_vol`** e proporcional a area x altura. Use quando o que se distribui
+escala com area construida e nao com numero de domicilios. Duas ressalvas
+importantes:
+
+- `height` existe em apenas **2,7% das edificacoes do Brasil**. Em Sao Paulo
+  capital sao 42%, mas na maior parte do pais `peso_vol` acaba proporcional a
+  area apenas, com um fallback de 3 m por pavimento que e suposicao, nao medida.
+- Como o arquivo so contem edificacao residencial, `peso_vol` distribui entre
+  residencias — nao entre galpoes e residencias.
+
+## Limitacoes que voce precisa conhecer
+
+### Cobertura nunca e 100%
+
+A coordenada do CNEFE aponta o lote ou a entrada, nao o telhado: em Holambra,
+apenas 8,9% dos pontos caem dentro de um poligono do Overture, com distancia
+mediana de 5,6 m ao poligono mais proximo. O pipeline casa por proximidade
+dentro de 30 m, o que leva a cobertura a 98,5% em Holambra e 99,8% em Sao Paulo.
+
+O raio de 30 m foi calibrado contra V0003 nos dois municipios: o ganho marginal
+cai de 22,4 pp (5->10 m) para 1,3 pp (20->30 m) e 0,7 pp (30->50 m).
+
+**Cobertura incompleta nao perde populacao.** Como a normalizacao e por setor,
+a variavel continua inteiramente redistribuida; o que fica menos preciso sao as
+*proporcoes* dentro do setor. Consulte a cobertura do seu municipio:
+
+```{r}
+cat_df <- list_dasymetric_munis()
+cat_df[cat_df$code_muni == "3519055", c("cobertura", "taxa_orfaos_dom")]
+```
+
+### A cobertura cai muito em area rural
+
+Medido em Altamira-PA, municipio de 159.000 km²:
+
+```
+urbano   43.525 domicilios oficiais -> 43.408 alocados   99,73%
+rural    10.640 domicilios oficiais ->  7.382 alocados   69,38%
+```
+
+A causa nao e o pipeline: o Overture simplesmente nao tem footprint de boa parte
+do domicilio rural isolado. Em municipio predominantemente rural, trate
+`peso_dom` como uma estimativa da parte urbana e confira a cobertura antes de
+concluir qualquer coisa sobre o campo.
+
+Para comparacao, Sao Paulo capital fica em 99,80% e Holambra em 98,54%.
+
+### Setor sem edificacao perde populacao
+
+Este e o caso grave, e o unico em que dado some. Se um setor tem domicilio no
+Censo e nenhuma edificacao no Overture, nao ha onde alocar a variavel. O pacote
+avisa ao carregar, e o numero esta no catalogo:
+
+```{r}
+cat_df[cat_df$n_setores_sem_predio > 0, c("code_muni", "name_muni",
+                                          "n_setores_sem_predio")]
+```
+
+Se isso importa para a sua analise, compare o total redistribuido com o total do
+setor antes de concluir qualquer coisa.
+
+### O codigo de setor e sempre o definitivo
+
+O `setor_id` deste pacote e sempre um codigo da malha **definitiva** — o mesmo
+do `censobr` e do `geobr` — para que o join acima funcione sempre.
+
+A atribuicao de cada endereco a um setor vem do `COD_SETOR` do proprio CNEFE,
+que e a atribuicao do IBGE, mas **so quando esse codigo existe na malha
+definitiva**: 97% dos enderecos em Sao Paulo, 94% em Holambra, 80% em Altamira.
+O restante cai para o setor geometrico do ponto.
+
+Isso importa porque geometria sozinha nao resolve predio vertical: todas as
+unidades de uma torre tem a mesma coordenada CNEFE, e o IBGE reparte a torre em
+varios setores. A fracao "quanto veio do CNEFE" e menor em area rural, que e
+onde a estimativa e menos confiavel.
+
+### So edificacao residencial
+
+Edificacao puramente nao-residencial (loja, galpao, estufa) nao esta no arquivo.
+Uso misto esta: a coluna `n_nres` conta enderecos nao-residenciais na mesma
+edificacao.
+
+```{r}
+# edificacoes de uso misto
+sum(x$n_nres > 0)
+```
+
+## Nota sobre `terra`
+
+O pacote retorna estritamente `sf` e nao depende de `terra`, nem em Suggests.
+Se voce carrega `terra` na mesma sessao, carregue-o **antes** de fazer suas
+operacoes espaciais e prefira as funcoes `sf::` explicitamente qualificadas —
+o conflito de assinatura de metodo entre os dois pacotes produz erros do tipo
+`unable to find an inherited method for function 'relate'`.

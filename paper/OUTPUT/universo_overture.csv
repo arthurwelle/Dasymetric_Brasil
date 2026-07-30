@@ -1,0 +1,8 @@
+﻿indicador;valor;pct
+edificacoes no Brasil (Overture);148105846;
+com atributo height;3988095;2,7
+com atributo subtype;;0,7
+vertices por edificacao (Holambra);5,56;
+vertices por edificacao (Sao Paulo);7,33;
+bytes por edificacao (ST_ReducePrecision 1e-6 + ZSTD-19);49,2;
+custo fixo de consulta no S3 (segundos);150;

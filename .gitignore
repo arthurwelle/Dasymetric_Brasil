@@ -1,0 +1,29 @@
+# Dados brutos e derivados, nunca versionados aqui (~1,8GB e crescendo)
+DATA/
+
+# Artefatos de compilacao do LaTeX/knitr, reproduziveis a partir do .Rmd
+paper/*.log
+paper/*.tex
+paper/*.knit.md
+paper/*.aux
+paper/*.toc
+paper/*.out
+
+# R
+*.Rproj.user
+.Rhistory
+.RData
+*.rds
+.Rproj.user/
+
+# pacote R: artefatos de build (man/*.Rd e NAMESPACE sao gerados pelo roxygen
+# mas versionados normalmente, como em qualquer pacote R)
+dasybr/*.Rcheck/
+dasybr/*.tar.gz
+
+# SO / editor
+.DS_Store
+Thumbs.db
+
+# ferramentas locais, nao parte do projeto
+.claude/

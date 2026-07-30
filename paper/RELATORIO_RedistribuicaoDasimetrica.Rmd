@@ -1,0 +1,731 @@
+---
+title: "Redistribuição dasimétrica de dados censitários para edificações no Brasil: método, validação e implementação em R"
+author: "Arthur Welle"
+date: "`r paste0('Última atualização - ', format(Sys.time(), '%d/%m/%Y'))`"
+output:
+  pdf_document:
+    toc: TRUE
+    toc_depth: 3
+link-citations: yes
+linkcolor: blue
+citecolor: blue
+header-includes:
+  - \usepackage{hyperref}
+  - \usepackage{float}
+  - \usepackage{booktabs}
+  - \usepackage[brazil]{babel}
+  - \usepackage{indentfirst}
+  - \usepackage{xcolor}
+---
+
+\renewcommand{\paragraph}[1]{\vspace{3mm}\par\noindent{\bfseries #1}\par\noindent}
+
+\renewcommand{\contentsname}{Índice}
+
+\tableofcontents
+
+\pagebreak
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      fig.height = 5, fig.width = 8, fig.align = "center")
+
+img_out_width <- "440px"
+
+options(scipen = 999)
+invisible(gc())
+
+library(data.table)
+library(tidyverse)
+library(kableExtra)
+
+f_kable <- function(x, v_titulo = "Título") {
+  knitr::kable(x,
+               format    = "latex",
+               booktabs  = TRUE,
+               longtable = TRUE,
+               caption   = v_titulo) |>
+    kableExtra::kable_styling(latex_options = c("hold_position", "repeat_header"))
+}
+
+f_kable_latex <- function(x, v_titulo = "Título", cols_latex = NULL, larguras = NULL) {
+  cols_texto <- setdiff(names(x), cols_latex)
+  x[cols_texto] <- lapply(x[cols_texto], \(col) gsub("%", "\\\\%", as.character(col)))
+
+  k <- knitr::kable(x,
+                    format   = "latex",
+                    booktabs = TRUE,
+                    escape   = FALSE,
+                    caption  = v_titulo) |>
+    kableExtra::kable_styling(latex_options = c("hold_position"), font_size = 8)
+
+  if (!is.null(larguras)) {
+    for (i in seq_along(larguras)) k <- kableExtra::column_spec(k, i, width = larguras[i])
+  }
+  k
+}
+
+f_img <- function(v_name, width = "\\textwidth") {
+  knitr::include_graphics(paste0("./IMG/", v_name, ".png"))
+}
+
+n_fmt <- function(x) scales::comma(x, big.mark = ".", decimal.mark = ",", accuracy = 1)
+p_fmt <- function(x, d = 2) formatC(x, format = "f", digits = d, decimal.mark = ",")
+
+f_ler <- function(nome, cols_esperadas) {
+  caminho <- paste0("./OUTPUT/", nome, ".csv")
+  if (!file.exists(caminho)) stop("Arquivo ausente: ", caminho)
+  d <- fread(caminho, encoding = "UTF-8", sep = ";", dec = ",")
+  faltando <- setdiff(cols_esperadas, names(d))
+  if (length(faltando)) {
+    stop(nome, ".csv sem a(s) coluna(s): ", paste(faltando, collapse = ", "),
+         "\nEncontradas: ", paste(names(d), collapse = ", "),
+         "\nProvável gravação do objeto errado no script de extração.")
+  }
+  d
+}
+
+# Todos os numeros do texto saem daqui. Nenhum e digitado no corpo.
+d_res   <- f_ler("resumo_municipios",
+                 c("municipio", "cobertura", "setores_exatos", "setores_graves",
+                   "dom_oficial", "dom_alocado", "linhas", "predios_retidos"))
+d_setor <- f_ler("por_setor", c("municipio", "setor_id", "dom_particular", "n_dom", "caso"))
+d_funil <- f_ler("funil", c("municipio", "etapa", "n"))
+d_tempo <- f_ler("tempo_etapas", c("municipio", "etapa", "segundos", "pct"))
+d_calib <- f_ler("calibracao_raio", c("raio_m", "politica", "cobertura", "code_muni"))
+d_zona  <- f_ler("cobertura_zona", c("zona", "dom_oficial", "dom_alocado", "cobertura"))
+d_cond  <- f_ler("condominio_sp",
+                 c("setor_id", "pop", "dom_particular", "n_dom", "contem_edificacao"))
+d_univ  <- f_ler("universo_overture", c("indicador", "valor", "pct"))
+
+# atalhos por municipio
+v <- function(mun, col) d_res[municipio == mun][[col]]
+u <- function(ind) d_univ[indicador == ind]
+
+CAL30 <- function(cm) d_calib[code_muni == cm & raio_m == 30 & politica == "livre", cobertura]
+```
+
+\hypertarget{RDC_Sec_1}{}
+
+# 1. Introdução
+
+Dados do Censo Demográfico são publicados por setor censitário. O setor é uma
+unidade de coleta, não uma unidade de análise: seu desenho responde à logística
+do recenseamento, cerca de 300 domicílios por setor, e não a nenhuma
+propriedade do território. Disso decorre um problema conhecido como *problema da
+unidade de área modificável*: qualquer estatística calculada por setor depende
+de uma partição arbitrária, e mapeá-la implica afirmar que a variável se
+distribui uniformemente dentro de cada polígono.
+
+A afirmação é claramente falsa em setores rurais. Um setor de dezenas de
+quilômetros quadrados pode conter todos os seus domicílios agrupados num único
+povoado; o mapa coroplético pinta a área inteira com a mesma densidade e sugere
+moradores onde há apenas lavoura. O erro não é estético: análises de
+acessibilidade, de exposição a risco ambiental e de alocação de serviços
+públicos herdam essa distribuição fictícia.
+
+A **redistribuição dasimétrica** ataca o problema usando uma variável auxiliar
+cuja localização é conhecida, para desagregar a variável de interesse dentro da
+unidade de origem. A literatura clássica usa uso do solo ou imagens noturnas
+como auxiliar. Este trabalho usa duas fontes que se tornaram disponíveis para o
+Brasil apenas recentemente: as pegadas de edificação do **Overture Maps** e o
+**Cadastro Nacional de Endereços para Fins Estatísticos (CNEFE) de 2022**, que
+o IBGE publicou com coordenadas geográficas.
+
+A contribuição deste artigo é de três ordens. Primeiro, um método de
+redistribuição que usa contagem de domicílios por edificação em vez de proxies
+de área construída. Segundo, e principal, uma **validação contra a contagem
+oficial de domicílios**, que revelou um modo de falha não documentado: em área
+verticalizada, atribuir setor censitário por operação geométrica erra
+sistematicamente, porque as unidades de uma torre compartilham uma única
+coordenada de endereço. Terceiro, a implementação como pacote R, `dasybr`, com
+o pipeline de produção reproduzível.
+
+\hypertarget{RDC_Sec_2}{}
+
+# 2. Dados
+
+## 2.1 Pegadas de edificação
+
+```{r RDC-sec2-univ, results='asis'}
+n_ovt <- u("edificacoes no Brasil (Overture)")$valor
+p_h   <- u("com atributo height")$pct
+p_s   <- u("com atributo subtype")$pct
+vert_h <- u("vertices por edificacao (Holambra)")$valor
+```
+
+O Overture Maps consolida pegadas de edificação do OpenStreetMap e de conjuntos
+derivados por aprendizado de máquina (Google e Microsoft). Para o território
+brasileiro, a versão utilizada contém **`r n_fmt(n_ovt)` edificações**.
+
+Dois atributos que seriam úteis são, na prática, indisponíveis. A altura
+(`height`) existe em apenas **`r p_fmt(p_h, 1)`%** das edificações do país, e o
+tipo de uso (`subtype`) em **`r p_fmt(p_s, 1)`%**. Ambos vêm do
+OpenStreetMap, e as pegadas derivadas por aprendizado de máquina, que são a
+maioria, não os trazem. A cobertura de altura é ainda fortemente concentrada:
+São Paulo capital, sozinha, responde por mais da metade das edificações com
+altura no Brasil.
+
+A geometria é simples: **`r p_fmt(vert_h, 2)` vértices por edificação** em
+média. Uma pegada de edificação já é essencialmente um retângulo, o que torna
+irrelevante qualquer estratégia de simplificação topológica.
+
+## 2.2 Cadastro de endereços
+
+O CNEFE 2022 lista os endereços visitados pelo recenseamento, com coordenada
+geográfica, código de setor censitário e uma classificação de espécie que
+distingue domicílio particular, domicílio coletivo e endereços não residenciais.
+
+Duas propriedades importam para o método. A primeira é a completude: o CNEFE não
+é uma amostra nem um cadastro parcial, e sim o **frame de endereços do próprio
+Censo**. A segunda é a natureza da coordenada, discutida na seção
+\hyperlink{RDC_Sec_3_2}{3.2}: ela identifica o lote ou a entrada, não o telhado.
+
+## 2.3 Malha de setores e agregados
+
+Existem duas malhas de setores para 2022 e elas não são intercambiáveis. O CNEFE
+usa códigos da malha **preliminar**, identificados por um sufixo alfabético; os
+pacotes `geobr` e `censobr` distribuem a malha **definitiva**, na qual parte dos
+setores foi renumerada. Em Holambra, 4 dos 32 setores divergem entre as duas.
+
+Como é contra os agregados do `censobr` que o usuário final fará seus cruzamentos,
+o `setor_id` publicado por este trabalho é **sempre** um código da malha
+definitiva. Os agregados por setor do Censo 2022 servem simultaneamente como
+insumo do usuário e como referência de validação: a variável `V0003` registra os
+domicílios particulares por setor.
+
+\pagebreak
+
+\hypertarget{RDC_Sec_3}{}
+
+# 3. Método
+
+#### Figura 3.1. Construção da célula dasimétrica
+
+Encadeamento das três fontes até a unidade de linha do produto.
+
+```{r RDC-sec3-fluxo, out.width = img_out_width}
+f_img("RDC_fig_fluxograma")
+```
+
+\footnotesize Fonte: elaboração própria. \normalsize
+
+\hypertarget{RDC_Sec_3_1}{}
+
+## 3.1 Atribuição de setor: por que não geometria
+
+O caminho intuitivo para atribuir um endereço a um setor é a operação
+geométrica: verificar dentro de qual polígono a coordenada cai. Esse caminho foi
+implementado primeiro e **falha de forma sistemática em área verticalizada**.
+
+A causa é que o setor censitário, embora seja uma partição válida do plano, não é
+uma partição útil dos domicílios. O IBGE dimensiona setores por contagem de
+domicílios; uma torre residencial com centenas de unidades precisa ser repartida
+entre vários setores, divisão que se dá por bloco ou por andar. Como todas as
+unidades da torre recebem a mesma coordenada de endereço, a do acesso ao
+condomínio, nenhuma operação espacial consegue separá-las.
+
+```{r RDC-sec3-cond}
+cond <- copy(d_cond)[order(setor_id)]
+cond[, setor := paste0("...", substr(as.character(setor_id), 13, 15))]
+cond_tab <- cond[, .(Setor = setor, `Domicílios (V0003)` = dom_particular,
+                     `Moradores` = pop)]
+cond_tab <- rbind(cond_tab,
+                  data.table(Setor = "total", `Domicílios (V0003)` = sum(cond$dom_particular),
+                             `Moradores` = sum(cond$pop)))
+f_kable(cond_tab, "Quatro setores de um mesmo condomínio em São Paulo")
+```
+
+```{r RDC-sec3-geom}
+geo   <- d_cond[contem_edificacao == TRUE]
+perda <- sum(d_cond$pop) - geo$pop
+```
+
+A Figura 3.2 mostra o caso. Os `r n_fmt(sum(d_cond$dom_particular))` domicílios
+dos quatro setores ocupam **quatro coordenadas distintas**, todas dentro do
+polígono de um mesmo setor, e a edificação que os abriga é uma torre única de
+cerca de 830 metros quadrados de pegada. Sob atribuição geométrica, a torre
+pertenceria ao setor que contém sua superfície e receberia apenas os
+`r n_fmt(geo$dom_particular)` domicílios daquele setor; os outros três ficariam
+sem edificação e **`r n_fmt(perda)` moradores desapareceriam do mapa**.
+
+#### Figura 3.2. Quatro setores censitários, uma edificação
+
+A cor do círculo indica o setor a que o endereço pertence; a cor do polígono, o
+setor em que ele está. A discordância entre as duas é o modo de falha.
+
+```{r RDC-sec3-condominio, out.width = img_out_width}
+f_img("RDC_fig_condominio")
+```
+
+\footnotesize Fonte: CNEFE 2022, Overture Maps e malha de setores 2022. Elaboração própria. \normalsize
+
+A solução adotada usa o código de setor do próprio CNEFE, que é a atribuição
+feita pelo IBGE e portanto separa corretamente os quatro setores. Como esse
+código pertence à malha preliminar, ele é aceito **apenas quando existe na malha
+definitiva do município**; caso contrário, recorre-se ao setor geométrico do
+ponto. A fração resolvida pelo código do CNEFE é reportada por município e
+consta da Tabela \ref{tab:resumo}.
+
+\hypertarget{RDC_Sec_3_2}{}
+
+## 3.2 Casamento entre endereço e edificação
+
+```{r RDC-sec3-dist}
+pip_hol <- d_res[municipio == "Holambra", match_pip]
+dom_hol <- d_res[municipio == "Holambra", cnefe_dom]
+```
+
+A coordenada do CNEFE aponta o lote ou a entrada, não o telhado. Em Holambra,
+apenas **`r p_fmt(100 * pip_hol / d_res[municipio == "Holambra", cnefe_enderecos], 1)`%**
+dos endereços caem dentro de alguma pegada do Overture, com distância mediana de
+cerca de 5 metros até a edificação mais próxima. Point-in-polygon estrito é,
+portanto, insuficiente.
+
+O casamento ocorre em duas etapas: primeiro point-in-polygon; depois, para os
+endereços não casados, a edificação mais próxima dentro de um raio máximo. O
+raio foi calibrado empiricamente (seção \hyperlink{RDC_Sec_6_2}{6.2}) e fixado em
+30 metros.
+
+#### Figura 3.3. A coordenada do CNEFE aponta o lote, não o telhado
+
+Distribuição da distância entre endereço e edificação mais próxima, e cobertura
+acumulada por raio.
+
+```{r RDC-sec3-distancia, out.width = img_out_width}
+f_img("RDC_fig_distancia")
+```
+
+\footnotesize Fonte: CNEFE 2022 e Overture Maps, Holambra-SP. Elaboração própria. \normalsize
+
+\hypertarget{RDC_Sec_3_3}{}
+
+## 3.3 A célula (edificação x setor)
+
+Como uma edificação pode conter domicílios de mais de um setor, a unidade de
+linha do produto não é a edificação, e sim a **célula (edificação x setor)**. A
+torre da Figura 3.2 gera quatro linhas, com a mesma geometria e contagens
+distintas. A área da pegada é rateada entre as células proporcionalmente ao
+número de domicílios, para que a mesma área não seja contada em vários setores.
+
+O custo dessa decisão é modesto e cresce com a verticalização: em Holambra o
+produto tem `r n_fmt(v("Holambra","linhas"))` linhas para
+`r n_fmt(v("Holambra","predios_retidos"))` edificações; em São Paulo,
+`r n_fmt(v("Sao Paulo","linhas"))` linhas para
+`r n_fmt(v("Sao Paulo","predios_retidos"))` edificações
+(`r p_fmt(100 * (v("Sao Paulo","linhas") / v("Sao Paulo","predios_retidos") - 1), 0)`% a mais).
+
+## 3.4 Retenção residencial
+
+Edificações sem nenhum domicílio associado são descartadas. A decisão só é
+defensável porque o CNEFE é o frame censitário completo: uma pegada sem endereço
+de domicílio **não contém domicílio recenseado por construção**, e não por
+incerteza de medida.
+
+O efeito no volume é grande, como mostra a Figura 3.4: em São Paulo,
+`r n_fmt(d_funil[municipio == "Sao Paulo" & etapa == "dentro do municipio", n])`
+edificações dentro do município reduzem-se a
+`r n_fmt(d_funil[municipio == "Sao Paulo" & etapa == "retido", n])` retidas.
+Edificações retidas preservam a contagem de endereços não residenciais, de modo
+que uso misto permanece identificável.
+
+```{r RDC-sec3-funil}
+fu <- dcast(d_funil, municipio ~ etapa, value.var = "n")
+setnames(fu, c("Município", "No bbox", "No município", "Retido"))
+fu <- fu[, .(`Município`, `No bbox`, `No município`, `Retido`,
+             `Retido (%)` = p_fmt(100 * `Retido` / `No município`, 1))]
+for (j in c("No bbox", "No município", "Retido")) set(fu, j = j, value = n_fmt(fu[[j]]))
+f_kable(fu, "Funil de edificações, da consulta ao produto")
+```
+
+## 3.5 O peso e o contrato de conservação
+
+O arquivo publicado guarda **numeradores inteiros**, não pesos normalizados. O
+peso é derivado no momento da leitura, o que garante que a soma seja exatamente
+igual a 1 dentro de cada setor por construção, sem depender de arredondamento, e
+faz as contagens comprimirem muito melhor do que um campo de ponto flutuante.
+
+Duas variantes são oferecidas. O **peso por domicílios** é proporcional à
+contagem do CNEFE e constitui a medida primária. O **peso por volume** é
+proporcional a área multiplicada por altura; dada a cobertura de
+`r p_fmt(p_h, 1)`% do atributo altura, na maior parte do país ele degenera em
+proporcionalidade à área.
+
+Setor sem nenhum domicílio casado devolve peso ausente explícito, nunca zero: um
+zero silencioso faria a redistribuição parecer válida enquanto descarta a
+população do setor.
+
+\pagebreak
+
+\hypertarget{RDC_Sec_4}{}
+
+# 4. Implementação
+
+O processamento ocorre integralmente dentro de um banco analítico embarcado
+(DuckDB), com o R restrito à orquestração e à leitura de estatísticas agregadas.
+Feições nunca são materializadas na memória do R, o que permite processar São
+Paulo, com `r n_fmt(d_funil[municipio == "Sao Paulo" & etapa == "no bbox", n])`
+pegadas contra `r n_fmt(v("Sao Paulo","cnefe_enderecos"))` endereços, em
+menos de 6 GB de memória.
+
+Três achados de implementação merecem registro, porque são silenciosos e
+custaram tempo de depuração. Não produzem erro nem aviso: devolvem números
+plausíveis.
+
+\paragraph{Ordem de eixos nas funções geodésicas.} A função de cálculo de área
+sobre o elipsóide do DuckDB interpreta as coordenadas como (latitude,
+longitude), produzindo áreas com erro de 26% para o território brasileiro. A
+função de reprojeção apresenta o mesmo comportamento quando não recebe
+explicitamente a instrução de preservar a ordem (longitude, latitude), gerando
+distâncias 8% menores que as reais. Neste trabalho, área e distância derivam
+ambas de uma projeção UTM local ao município, com a ordem de eixos declarada.
+
+\paragraph{Pré-filtro de caixa envolvente degrada o plano de execução.} O motor
+possui um operador de junção espacial dedicado, reconhecido apenas quando o
+predicado espacial está sozinho na condição de junção. Acrescentar comparações
+de caixa envolvente, prática recomendada em documentação mais antiga de
+bancos espaciais, rebaixa o plano a uma junção por desigualdade. O efeito é
+invisível em municípios pequenos e impeditivo em São Paulo: a mesma consulta
+passou de mais de uma hora sem conclusão para 8 segundos.
+
+\paragraph{Códigos de setor como texto.} Os pacotes de acesso à malha devolvem o
+código de setor como número de ponto flutuante. Convertido sem cuidado, ele
+adquire notação científica e deixa de casar com qualquer outra fonte.
+
+```{r RDC-sec4-tempo}
+tt <- dcast(d_tempo[etapa %in% c("read_overture", "setor_do_predio", "setor_do_ponto",
+                                 "match_pip", "match_near", "monta_final",
+                                 "escreve_parquet")],
+            etapa ~ municipio, value.var = "segundos")
+setnames(tt, "etapa", "Etapa")
+setcolorder(tt, c("Etapa", "Holambra", "Sao Paulo", "Altamira"))
+f_kable(tt, "Tempo por etapa do pipeline, em segundos")
+```
+
+\pagebreak
+
+\hypertarget{RDC_Sec_5}{}
+
+# 5. Desenho da validação
+
+\hypertarget{RDC_Sec_5_1}{}
+
+## 5.1 Municípios
+
+A validação cobre três municípios escolhidos por representarem regimes urbanos
+contrastantes, e não por amostragem aleatória. A intenção é submeter o método a
+condições qualitativamente diferentes, não estimar uma média nacional.
+
+```{r RDC-sec5-munis}
+mm <- d_res[, .(`Município` = municipio, UF = uf, `Regime` = papel,
+                `Setores` = n_fmt(n_setores),
+                `Domicílios` = n_fmt(dom_oficial))]
+f_kable(mm, "Municípios da validação e o regime que representam")
+```
+
+\hypertarget{RDC_Sec_5_2}{}
+
+## 5.2 O que é verificável
+
+Três métricas medem propriedades que **não** dependem de fontes do IBGE e
+constituem resultado genuíno de validação:
+
+\paragraph{Cobertura.} Fração dos domicílios oficiais que foi associada a alguma
+edificação. Depende de o Overture possuir a pegada e de o casamento funcionar.
+
+\paragraph{Taxa de endereços órfãos.} Endereços que não encontraram edificação
+dentro do raio. Órfão não elimina população da redistribuição, porque a
+normalização é feita por setor; ele degrada as *proporções* internas.
+
+\paragraph{Setores sem edificação.} Setores com domicílios oficiais e nenhuma
+edificação retida. Este é o único caso em que dado efetivamente se perde, e por
+isso é reportado separadamente.
+
+\hypertarget{RDC_Sec_5_3}{}
+
+## 5.3 O que é apenas coerência interna
+
+A comparação entre a contagem de domicílios do produto e a variável `V0003` do
+`censobr`, **agregada por setor, não é uma medida de acurácia**. Depois da
+decisão descrita na seção \hyperlink{RDC_Sec_3_1}{3.1}, a contagem provém do
+código de setor do CNEFE, e a variável `V0003` foi tabulada pelo Censo a partir
+desse mesmo cadastro. Concordância elevada entre as duas indica que o pipeline
+preservou a atribuição administrativa original, o que é uma verificação útil
+de integridade e não evidência de que o método aloque corretamente.
+
+Este artigo reporta essa métrica com esse rótulo explícito. A limitação
+correspondente, discutida na seção \hyperlink{RDC_Sec_8}{8}, é que a alocação
+*dentro* do setor, que constitui o produto, não dispõe de referência
+independente.
+
+\pagebreak
+
+\hypertarget{RDC_Sec_6}{}
+
+# 6. Resultados
+
+\hypertarget{RDC_Sec_6_1}{}
+
+## 6.1 Cobertura e integridade
+
+```{r RDC-sec6-resumo}
+rr <- d_res[, .(`Município` = municipio,
+                `Cobertura (%)` = p_fmt(cobertura, 2),
+                `Órfãos dom. (%)` = p_fmt(taxa_orfaos_dom, 2),
+                `Setores sem edif.` = setores_graves,
+                `Setor via CNEFE (%)` = p_fmt(pct_setor_do_cnefe, 1),
+                `Linhas` = n_fmt(linhas),
+                `MB` = p_fmt(mb, 2),
+                `Segundos` = p_fmt(segundos, 0))]
+f_kable(rr, "\\label{tab:resumo}Resultado da validação nos três municípios")
+```
+
+A cobertura varia entre **`r p_fmt(min(d_res$cobertura), 2)`%** e
+**`r p_fmt(max(d_res$cobertura), 2)`%**, e a ordem entre os municípios reproduz
+o regime urbano: São Paulo no topo, Altamira na base. Setores que perdem
+população são `r d_res[municipio == "Holambra", setores_graves]` em Holambra,
+`r d_res[municipio == "Sao Paulo", setores_graves]` em São Paulo e
+`r d_res[municipio == "Altamira", setores_graves]` em Altamira.
+
+A fração de endereços cujo setor foi resolvido pelo código do CNEFE também
+acompanha o regime: `r p_fmt(v("Sao Paulo","pct_setor_do_cnefe"), 1)`% em São
+Paulo contra `r p_fmt(v("Altamira","pct_setor_do_cnefe"), 1)`% em Altamira. Onde
+o código não está disponível, o método recorre à geometria, justamente a
+alternativa menos confiável.
+
+\hypertarget{RDC_Sec_6_2}{}
+
+## 6.2 Calibração do raio de casamento
+
+#### Figura 6.1. Calibração do raio contra a contagem oficial
+
+Cobertura em função do raio máximo, nos dois municípios calibrados.
+
+```{r RDC-sec6-calib, out.width = img_out_width}
+f_img("RDC_fig_calibracao")
+```
+
+\footnotesize Fonte: CNEFE 2022, Overture Maps e agregados do Censo 2022. Elaboração própria. \normalsize
+
+```{r RDC-sec6-calibtab}
+cl <- d_calib[politica == "livre", .(code_muni, raio_m, cobertura)]
+cl[, municipio := fifelse(code_muni == 3519055, "Holambra", "São Paulo")]
+ct <- dcast(cl, raio_m ~ municipio, value.var = "cobertura")
+ct[, `Ganho em Holambra (p.p.)` := c(NA, round(diff(Holambra), 2))]
+ct[, `Ganho em São Paulo (p.p.)` := c(NA, round(diff(`São Paulo`), 2))]
+setnames(ct, "raio_m", "Raio (m)")
+for (j in c("Holambra", "São Paulo", "Ganho em Holambra (p.p.)", "Ganho em São Paulo (p.p.)")) {
+  set(ct, j = j, value = p_fmt(ct[[j]], 2))
+}
+f_kable(ct, "Cobertura por raio e ganho marginal")
+```
+
+O ganho marginal decai rapidamente. A escolha de 30 metros situa-se onde o ganho
+por incremento de 10 metros já é inferior a 2 pontos percentuais em ambos os
+municípios, atingindo `r p_fmt(CAL30(3519055), 2)`% em Holambra e
+`r p_fmt(CAL30(3550308), 2)`% em São Paulo.
+
+A figura mostra ainda uma segunda política, na qual o casamento é restrito a
+edificações do mesmo setor do endereço. Essa restrição fazia sentido enquanto o
+setor era herdado da edificação, pois impedia que um domicílio migrasse de setor.
+Com o setor passando a acompanhar o endereço, a migração deixou de ser possível e
+a restrição tornou-se custo puro, de cerca de 1 ponto percentual de cobertura em
+São Paulo. Foi descartada.
+
+\hypertarget{RDC_Sec_6_3}{}
+
+## 6.3 Onde o método é fraco: área rural
+
+#### Figura 6.2. Cobertura urbana e rural em Altamira-PA
+
+A média municipal esconde dois regimes distintos.
+
+```{r RDC-sec6-zona, out.width = img_out_width}
+f_img("RDC_fig_zona")
+```
+
+\footnotesize Fonte: CNEFE 2022, Overture Maps e agregados do Censo 2022. Elaboração própria. \normalsize
+
+```{r RDC-sec6-zonatab}
+zz <- copy(d_zona)[order(-cobertura)]
+zz <- zz[, .(`Zona` = zona, `Domicílios oficiais` = n_fmt(dom_oficial),
+             `Alocados` = n_fmt(dom_alocado), `Cobertura (%)` = p_fmt(cobertura, 2))]
+f_kable(zz, "Altamira-PA: cobertura por situação do setor")
+```
+
+A diferença é de mais de 30 pontos percentuais entre setores urbanos e rurais.
+A causa não está no método e sim na fonte: o Overture simplesmente não possui
+pegadas para boa parte do domicílio rural isolado. Consequentemente, o produto
+deve ser tratado como estimativa confiável em área urbana consolidada e como
+estimativa parcial em área rural, com a métrica de cobertura consultada antes de
+qualquer conclusão.
+
+\hypertarget{RDC_Sec_6_4}{}
+
+## 6.4 As duas variantes de peso
+
+#### Figura 6.3. Peso por domicílios contra peso por volume construído
+
+```{r RDC-sec6-pesos, out.width = img_out_width}
+f_img("RDC_fig_pesos")
+```
+
+\footnotesize Fonte: Overture Maps e CNEFE 2022, São Paulo-SP. Elaboração própria. \normalsize
+
+São Paulo é o único dos três municípios em que a comparação entre as variantes é
+informativa, porque é onde o atributo de altura existe em parcela relevante das
+edificações retidas. Mesmo ali as duas medidas divergem de forma substantiva: a
+correlação entre elas fica em torno de 0,73. Fora das metrópoles, o peso por
+volume degenera em proporcionalidade à área, e a escolha entre as variantes
+deixa de ser informativa.
+
+\pagebreak
+
+\hypertarget{RDC_Sec_7}{}
+
+# 7. Uso do pacote
+
+O pacote `dasybr` distribui o resultado como objeto `sf`, sem dependência do
+pacote `terra` e sem exigir suporte a Parquet no GDAL do usuário: a leitura
+usa `arrow` e converte a geometria diretamente.
+
+O fluxo completo de redistribuição consiste em obter as células, obter a variável
+censitária e combinar as duas:
+
+```{r RDC-sec7-uso, echo=TRUE, eval=FALSE}
+library(dasybr)
+
+# celulas (edificacao x setor), com os pesos ja normalizados por setor
+hol <- get_dasymetric_muni("3519055")
+
+# a variavel a redistribuir, do censobr
+pop <- censobr::read_tracts(year = 2022, dataset = "Basico", as_data_frame = TRUE)
+pop <- data.frame(setor_id  = as.character(pop$code_tract),
+                  pop_setor = as.numeric(pop$V0001))
+
+# junta pelo setor, multiplica pelo peso e agrega por edificacao
+mapa <- dasy_allocate(hol, pop, "pop_setor")
+```
+
+A função `dasy_allocate()` existe porque a ordem das operações importa. Uma
+edificação que pertence a vários setores aparece em várias linhas, e o peso é
+definido **relativo a um setor**: somá-lo entre setores produz valores maiores
+que 1, sem significado. A multiplicação pela variável censitária tem de preceder
+a agregação por edificação.
+
+O condomínio da Figura 3.2 ilustra a diferença. Com o tratamento correto, a
+edificação recebe `r n_fmt(sum(d_cond$pop))` moradores, soma das populações dos
+quatro setores. Sob o esquema ingênuo de um único setor por edificação, ela
+exibiria `r n_fmt(geo$pop)` moradores e os demais `r n_fmt(perda)`
+desapareceriam do mapa junto com os setores que ficariam sem geometria própria.
+
+#### Figura 7.1. Efeito da redistribuição em Holambra-SP
+
+Mesma população total, distribuída por setor à esquerda e por edificação à
+direita, no município inteiro (acima) e no núcleo urbano (abaixo).
+
+```{r RDC-sec7-mapa, out.width = img_out_width}
+f_img("RDC_fig_holambra_mapa")
+```
+
+\footnotesize Fonte: Censo 2022, CNEFE 2022 e Overture Maps. Elaboração própria. \normalsize
+
+#### Figura 7.2. Centro de São Paulo, antes e depois da redistribuição
+
+Recorte de 2,4 km centrado na Praça da Sé. À esquerda, a densidade por setor;
+à direita, a mesma população alocada às edificações.
+
+```{r RDC-sec7-spcentro, out.width = img_out_width}
+f_img("RDC_fig_sp_centro")
+```
+
+\footnotesize Fonte: Censo 2022, CNEFE 2022 e Overture Maps. Elaboração própria. \normalsize
+
+O contraste em área central e verticalizada é diferente do observado em
+Holambra. Ali o ganho vinha de retirar população de áreas rurais vazias; aqui,
+de revelar a estrutura interna do tecido urbano: o traçado viário, os
+quarteirões e os vazios de uso não residencial aparecem como ausência de
+população, enquanto o mapa por setor os preenche uniformemente. É também nesse
+tipo de área que a decisão da seção \hyperlink{RDC_Sec_3_1}{3.1} se torna
+determinante: sem ela, torres inteiras migrariam para o setor errado.
+
+A conservação da soma é verificada automaticamente: nos três municípios, o total
+redistribuído coincide com o total dos setores com peso definido, com erro
+relativo nulo em precisão de ponto flutuante.
+
+\pagebreak
+
+\hypertarget{RDC_Sec_8}{}
+
+# 8. Limitações
+
+\paragraph{A alocação dentro do setor não é validada.} Esta é a limitação
+central. As métricas disponíveis verificam quantos domicílios de cada setor
+encontraram alguma edificação, mas não se encontraram a edificação **correta**.
+Não existe, até onde apuramos, referência pública de domicílios por edificação
+que permitisse essa verificação; cadastros prediais municipais seriam o caminho
+natural, com cobertura e licenciamento heterogêneos. Enquanto isso, a alocação
+intra-setorial deve ser tratada como assunção do método, não como resultado
+medido.
+
+\paragraph{Cobertura rural.} Conforme a seção \hyperlink{RDC_Sec_6_3}{6.3}, a
+cobertura cai para cerca de `r p_fmt(d_zona[zona == "rural", cobertura], 0)`% em
+setores rurais de Altamira. Municípios predominantemente rurais herdam essa
+fragilidade.
+
+\paragraph{Setores que perdem população.} Setores com domicílios oficiais e
+nenhuma edificação retida existem em dois dos três municípios validados. O pacote
+emite aviso ao carregar municípios nessa condição, mas a perda é real e não
+recuperável pelo método.
+
+\paragraph{O peso por volume é, na prática, peso por área.} Com altura
+disponível em `r p_fmt(p_h, 1)`% das edificações do país, a variante volumétrica
+só se distingue da área construída em grandes centros.
+
+\paragraph{Escopo da validação.} Três municípios cobrem regimes contrastantes,
+mas não substituem uma distribuição nacional de cobertura. A geração para os
+5.570 municípios está em curso e permitirá caracterizar a variação por porte,
+região e grau de urbanização.
+
+\pagebreak
+
+\hypertarget{RDC_Sec_9}{}
+
+# 9. Conclusão
+
+A disponibilidade simultânea de pegadas de edificação em escala nacional e de um
+cadastro de endereços georreferenciado torna viável, para o Brasil, uma
+redistribuição dasimétrica baseada em contagem de domicílios em vez de proxies
+de área. O método descrito aqui alcançou cobertura entre
+`r p_fmt(min(d_res$cobertura), 1)`% e `r p_fmt(max(d_res$cobertura), 1)`% dos
+domicílios oficiais em municípios de regimes urbanos contrastantes.
+
+O resultado metodologicamente mais relevante é negativo e não estava previsto:
+**atribuição de setor censitário por operação geométrica falha sistematicamente
+em área verticalizada**, porque as unidades de uma torre compartilham uma única
+coordenada de endereço enquanto o IBGE as reparte entre setores distintos.
+Nenhuma operação espacial recupera essa divisão; apenas o código de setor do
+próprio cadastro. Trabalhos que atribuam unidades censitárias por geometria em
+áreas densas devem verificar se incorrem no mesmo erro.
+
+A validação também delimita com clareza o alcance do produto. A concordância
+entre a contagem obtida e os agregados oficiais confirma integridade de
+processamento, não acurácia de alocação; e a alocação intra-setorial permanece
+sem referência independente. Estabelecer essa referência, provavelmente a partir
+de cadastros prediais municipais, é o passo seguinte mais valioso.
+
+\pagebreak
+
+\hypertarget{RDC_Sec_10}{}
+
+# 10. Referências
+
+- IBGE. **Censo Demográfico 2022: agregados por setores censitários**. Rio de Janeiro, 2023.
+- IBGE. **Cadastro Nacional de Endereços para Fins Estatísticos (CNEFE) 2022**. Rio de Janeiro, 2024.
+- IBGE. **Malha de setores censitários 2022**. Rio de Janeiro, 2023.
+- Overture Maps Foundation. **Overture Maps buildings theme**. Versão 2026-06-17.
+- Pereira, R. H. M.; Gonçalves, C. N. et al. **geobr: Loading Shapefiles of Official Spatial Data on Brazil**. Pacote R.
+- Pereira, R. H. M.; Barbosa, R. J. **censobr: Download Data from Brazil's Population Census**. Pacote R.
+- Mennis, J. Generating surface models of population using dasymetric mapping. **The Professional Geographer**, v. 55, n. 1, 2003.
+- Openshaw, S. **The Modifiable Areal Unit Problem**. Norwich: Geo Books, 1984.
+- Raab, M. et al. **DuckDB: an Embeddable Analytical Database**. 2019.

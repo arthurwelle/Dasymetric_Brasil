@@ -1,0 +1,78 @@
+Plano de Execução: Pipeline de Dados Dasimétricos e Pacote R
+1. Visão Geral do Projeto
+O objetivo é desenvolver um pipeline de engenharia de dados espaciais e um pacote R para distribuição de dados dasimétricos a nível municipal no Brasil. O produto final fornecerá geometrias de edificações com pesos pré-calculados para redistribuição de variáveis do censo.
+
+Restrição Crítica: O armazenamento será feito no GitHub. Portanto, cada arquivo municipal final deve ser rigorosamente menor que 100MB.
+
+2. Especificações do Dado Final
+O arquivo exportado (sugere-se GeoParquet para máxima compressão) deve conter um esquema minimalista:
+
+id: Identificador único da edificação.
+
+setor_id: Código do setor censitário do IBGE.
+
+peso: Fator de proporção dasimétrica (a soma de todos os pesos dentro de um mesmo setor_id deve ser exatamente 1.0).
+
+geometry: Polígono da edificação simplificado (formato compatível com leitura direta via pacote sf no R).
+
+3. Metodologia de Cálculo do Peso Dasimétrico
+O peso de cada edificação será derivado da modelagem de pequenas áreas, combinando duas fontes:
+
+Volume Construído: Área da base do polígono (footprint) multiplicada pela altura (height), quando disponível, para estimar a área útil. Se a altura não existir, usa-se a área da base.
+
+Uso do Endereço: Nuvem de pontos de endereços do Censo (CNEFE - IBGE). Identificar se o polígono tem uso residencial, misto ou comercial para ajustar a probabilidade de conter população/domicílios.
+
+4. Fases de Execução para o Claude Code
+Fase 1: Avaliação Arquitetural e Decisão de Pipeline (GEE vs R/DuckDB)
+Antes de iniciar a extração, você (Claude) deve avaliar e documentar qual é o ambiente mais viável para as manipulações espaciais massivas. As duas opções em aberto são:
+
+Opção A (Nuvem/GEE): Fazer todo o processamento espacial (interseções, cálculo de pesos e simplificação) dentro do Google Earth Engine.
+
+A investigar: É possível ingerir o Overture Maps (https://docs.overturemaps.org/getting-data/ tem API para fazer direto, ou Bigquery que eu conheço bem https://docs.overturemaps.org/getting-data/data-mirrors/bigquery/, no GEE https://gee-community-catalog.org/projects/overture_buildings/) e a nuvem de pontos do CNEFE de forma fluida no GEE? As ferramentas de simplificação topológica e exportação direta do GEE suportam o limite e o formato exigidos pelo GitHub?
+
+Opção B (Local/DuckDB + R): Usar DuckDB para extração pushdown no S3 e processar no R usando sf (para joins espaciais robustos usando ST_PointOnSurface()) e data.table (para cálculo de pesos e alta performance em memória).
+
+Ação Mínima: Apresente os prós e contras técnicos das duas vias e, em conjunto com o usuário, decida o caminho antes de avançar para a Fase 2.
+
+Fase 2: Prova de Conceito (Município Teste)
+Independente da engine escolhida na Fase 1, o pipeline deve ser testado num município controlado:
+
+Município de Teste: Escolha um município pequeno, mas urbanizado o suficiente para conter dados de altura (height) no Overture e variação de uso no CNEFE. (Exemplo: Holambra - SP).
+
+Lógica de Interseção: Execute o Join Espacial entre Edificações, Setores Censitários e CNEFE. Para evitar problemas de borda, associe o prédio ao setor baseado no centroide da superfície geométrica.
+
+Cálculo e Normalização: Agrupe os dados no nível do setor, calcule a variável de peso (footprint * height * uso) e divida pelo total do setor.
+
+Simplificação Geométrica: Aplique preservação topológica para reduzir vértices e remova micro-polígonos de ruído (ex: área < 20m²).
+
+Exportação: Salve o resultado final como .parquet (GeoParquet) com compressão pesada (ZSTD). Confirme se o arquivo final cumpre o limite de 100MB.
+
+Fase 3: Desenvolvimento do Pacote R
+Crie a estrutura de um pacote R padrão (devtools::create).
+
+Core Function: Desenvolva a função get_dasymetric_muni(code = "XXXXXXX").
+
+A função deve baixar o arquivo processado do repositório/release do GitHub e carregá-lo diretamente como um objeto sf na memória.
+
+Atenção Crítica de Código: O output deve retornar estritamente objetos da classe sf. Evite em absoluto qualquer dependência ou conversão interna para a biblioteca terra (SpatVector) nesta etapa de entrega final, pois isso pode causar erros de conflito de assinatura (ex: unable to find an inherited method for function ‘relate’) quando o usuário for realizar suas próprias operações espaciais posteriormente.
+
+Documentação e Vinhetas: Escreva uma vignette demonstrando o fluxo analítico completo:
+
+Baixar as geometrias de um município com o pacote.
+
+Baixar uma variável censitária (ex: renda/população) via geobr.
+
+Realizar o join pelo código do setor censitário.
+
+Multiplicar a variável censitária pelo peso pré-calculado da edificação.
+
+Plotar o mapa dasimétrico final.
+
+5. Critérios de Aceite para o Claude
+Uma justificativa técnica clara sobre a escolha do motor espacial (GEE ou R/DuckDB).
+
+O script gerador da base não pode causar estouro de memória (processamento em batch ou lazy evaluation onde necessário).
+
+O somatório de peso agrupado por setor_id no arquivo final deve ser estritamente igual a 1.
+
+O pacote R deve ser instalável, isolado de conflitos de bibliotecas espaciais, e sua função de importação deve retornar o objeto pronto para uso imediato.
